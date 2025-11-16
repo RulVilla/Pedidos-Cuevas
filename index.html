@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gestión de Productos - Offline</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #f5f5f5; padding: 20px; }
+        .container { max-width: 1200px; margin: 0 auto; background: white; padding: 30px; border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
+        h1 { color: #333; margin-bottom: 30px; text-align: center; }
+        h2 { color: #555; margin-bottom: 20px; font-size: 1.3em; }
+        .section { margin-bottom: 40px; padding: 25px; background: #f9f9f9; border-radius: 8px; }
+        .form-group { margin-bottom: 15px; }
+        label { display: block; margin-bottom: 5px; font-weight: bold; color: #333; }
+        input[type="text"], input[type="file"], input[type="number"], select { width: 100%; padding: 10px; border: 2px solid #ddd; border-radius: 5px; font-size: 14px; }
+        input[type="text"]:focus, input[type="number"]:focus, select:focus { outline: none; border-color: #4CAF50; }
+        button { padding: 10px 20px; border: none; border-radius: 5px; font-size: 14px; cursor: pointer; transition: background-color 0.3s; margin-right: 10px; }
+        .btn-primary { background-color: #4CAF50; color: white; }
+        .btn-primary:hover { background-color: #45a049; }
+        .btn-danger { background-color: #f44336; color: white; }
+        .btn-danger:hover { background-color: #da190b; }
+        .btn-warning { background-color: #FFC107; color: black; }
+        .btn-warning:hover { background-color: #e0a800; }
+        .btn-info { background-color: #2196F3; color: white; }
+        .btn-info:hover { background-color: #0b7dda; }
+        .products-list { max-height: 500px; overflow-y: auto; border: 1px solid #ddd; border-radius: 5px; padding: 10px; }
+        .product-item { display: flex; flex-direction: column; padding: 10px; border-bottom: 1px solid #eee; transition: background-color 0.2s; }
+        .product-item:hover { background-color: #f0f0f0; }
+        .product-item:last-child { border-bottom: none; }
+        .product-main { display: flex; align-items: center; width: 100%; }
+        .product-checkbox { margin-right: 15px; transform: scale(1.2); }
+        .product-info { flex-grow: 1; display: flex; gap: 20px; align-items: center; }
+        .product-code { font-weight: bold; color: #333; min-width: 80px; }
+        .product-name { color: #666; flex-grow: 1; }
+        .product-actions { display: flex; gap: 5px; }
+        .product-details { margin-left: 35px; margin-top: 10px; padding: 10px; background: #e8f5e9; border-radius: 5px; display: none; flex-wrap: wrap; gap: 15px; align-items: center; }
+        .product-details.visible { display: flex; }
+        .detail-group { display: flex; flex-direction: column; gap: 5px; min-width: 120px; }
+        .detail-group label { font-size: 12px; margin: 0; }
+        .detail-group input, .detail-group select { padding: 6px; font-size: 14px; }
+        .no-products { text-align: center; color: #999; padding: 20px; }
+        .result-message { margin-top: 15px; padding: 10px; border-radius: 5px; font-weight: bold; }
+        .success { background-color: #d4edda; color: #155724; }
+        .error { background-color: #f8d7da; color: #721c24; }
+        .loading { display: none; text-align: center; padding: 20px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Gestión de Productos (Modo Offline)</h1>
+
+        <div class="section">
+            <h2 id="form-title">Agregar Producto</h2>
+            <form id="product-form">
+                <input type="hidden" id="edit-code" value="">
+                <div class="form-group">
+                    <label for="code">Código (5 dígitos):</label>
+                    <input type="text" id="code" maxlength="5" pattern="\d{5}" required>
+                </div>
+                <div class="form-group">
+                    <label for="name">Nombre:</label>
+                    <input type="text" id="name" required>
+                </div>
+                <button type="submit" class="btn-primary" id="submit-btn">Agregar Producto</button>
+                <button type="button" class="btn-danger" id="cancel-btn" style="display: none;">Cancelar</button>
+            </form>
+        </div>
+
+        <div class="section">
+            <h2>Cargar desde Excel</h2>
+            <form id="excel-form">
+                <input type="file" id="excel-file" accept=".xlsx,.xls" required>
+                <button type="submit" class="btn-info">Cargar Excel</button>
+            </form>
+            <div id="excel-result" class="result-message"></div>
+        </div>
+
+        <div class="section">
+            <h2>Lista de Productos (<span id="product-count">0</span>)</h2>
+            <button class="btn-info" id="select-all">Seleccionar Todos</button>
+            <button class="btn-info" id="deselect-all">Deseleccionar Todos</button>
+            <button class="btn-primary" id="generate-pdf">Generar PDF</button>
+            
+            <div id="products-list" class="products-list">
+                <div class="loading">Cargando productos...</div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // IndexedDB setup
+        const DB_NAME = 'ProductDB';
+        const STORE_NAME = 'products';
+        const DB_VERSION = 1;
+        let db;
+
+        function initDB() {
+            return new Promise((resolve, reject) => {
+                const request = indexedDB.open(DB_NAME, DB_VERSION);
+                
+                request.onerror = () => reject(request.error);
+                request.onsuccess = () => {
+                    db = request.result;
+                    resolve(db);
+                };
+                
+                request.onupgradeneeded = (e) => {
+                    db = e.target.result;
+                    if (!db.objectStoreNames.contains(STORE_NAME)) {
+                        const store = db.createObjectStore(STORE_NAME, { keyPath: 'code' });
+                        store.createIndex('code', 'code', { unique: true });
+                    }
+                };
+            });
+        }
+
+        async function dbOperation(mode, callback) {
+            const tx = db.transaction(STORE_NAME, mode);
+            const store = tx.objectStore(STORE_NAME);
+            return new Promise((resolve, reject) => {
+                const result = callback(store);
+                tx.oncomplete = () => resolve(result);
+                tx.onerror = () => reject(tx.error);
+            });
+        }
+
+        // App state
+        let products = [];
+        let editingCode = null;
+
+        // Initialize
+        document.addEventListener('DOMContentLoaded', async () => {
+            try {
+                await initDB();
+                await loadProducts();
+                setupEventListeners();
+            } catch (error) {
+                console.error('Error inicializando:', error);
+                alert('Error al inicializar la base de datos');
+            }
+        });
+
+        async function loadProducts() {
+            try {
+                products = await dbOperation('readonly', (store) => {
+                    return new Promise((resolve) => {
+                        const all = store.getAll();
+                        all.onsuccess = () => resolve(all.result);
+                    });
+                });
+                renderProducts();
+            } catch (error) {
+                console.error('Error cargando productos:', error);
+            }
+        }
+
+        function renderProducts() {
+            const container = document.getElementById('products-list');
+            const countEl = document.getElementById('product-count');
+            countEl.textContent = products.length;
+
+            if (products.length === 0) {
+                container.innerHTML = '<p class="no-products">No hay productos registrados</p>';
+                return;
+            }
+
+            container.innerHTML = products.map(product => `
+                <div class="product-item" data-code="${product.code}">
+                    <div class="product-main">
+                        <input type="checkbox" id="chk-${product.code}" class="product-checkbox" data-code="${product.code}">
+                        <div class="product-info">
+                            <span class="product-code">${product.code}</span>
+                            <span class="product-name">${product.name}</span>
+                        </div>
+                        <div class="product-actions">
+                            <button class="btn-warning" onclick="editProduct('${product.code}')">Editar</button>
+                            <button class="btn-danger" onclick="deleteProduct('${product.code}')">Eliminar</button>
+                        </div>
+                    </div>
+                    <div class="product-details" id="details-${product.code}">
+                        <div class="detail-group">
+                            <label for="qty-${product.code}">Cantidad:</label>
+                            <input type="number" id="qty-${product.code}" min="1" value="1">
+                        </div>
+                        <div class="detail-group">
+                            <label for="unit-${product.code}">Unidad:</label>
+                            <select id="unit-${product.code}">
+                                <option value="Und">Unidades</option>
+                                <option value="Caja">Cajas</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+            `).join('');
+
+            // Event listeners for checkboxes
+            document.querySelectorAll('.product-checkbox').forEach(checkbox => {
+                checkbox.addEventListener('change', (e) => {
+                    const code = e.target.dataset.code;
+                    const details = document.getElementById(`details-${code}`);
+                    if (e.target.checked) {
+                        details.classList.add('visible');
+                    } else {
+                        details.classList.remove('visible');
+                    }
+                });
+            });
+        }
+
+        function setupEventListeners() {
+            document.getElementById('product-form').addEventListener('submit', handleSubmit);
+            document.getElementById('cancel-btn').addEventListener('click', resetForm);
+            document.getElementById('excel-form').addEventListener('submit', handleExcelUpload);
+            document.getElementById('select-all').addEventListener('click', () => selectAll(true));
+            document.getElementById('deselect-all').addEventListener('click', () => selectAll(false));
+            document.getElementById('generate-pdf').addEventListener('click', generatePDF);
+            
+            document.getElementById('code').addEventListener('input', (e) => {
+                e.target.value = e.target.value.replace(/\D/g, '');
+            });
+        }
+
+        async function handleSubmit(e) {
+            e.preventDefault();
+            const code = document.getElementById('code').value.trim();
+            const name = document.getElementById('name').value.trim();
+
+            if (code.length !== 5) {
+                alert('El código debe tener exactamente 5 dígitos');
+                return;
+            }
+
+            const existing = products.find(p => p.code === code);
+            if (editingCode && editingCode !== code && existing) {
+                alert('El código ya existe');
+                return;
+            }
+            if (!editingCode && existing) {
+                alert('El código ya existe');
+                return;
+            }
+
+            try {
+                await dbOperation('readwrite', (store) => {
+                    store.put({ code, name });
+                });
+                alert(editingCode ? 'Producto actualizado' : 'Producto agregado');
+                resetForm();
+                await loadProducts();
+            } catch (error) {
+                console.error('Error guardando:', error);
+                alert('Error al guardar el producto');
+            }
+        }
+
+        function editProduct(code) {
+            const product = products.find(p => p.code === code);
+            if (!product) return;
+            editingCode = code;
+            document.getElementById('code').value = product.code;
+            document.getElementById('name').value = product.name;
+            document.getElementById('edit-code').value = code;
+            document.getElementById('form-title').textContent = 'Editar Producto';
+            document.getElementById('submit-btn').textContent = 'Actualizar Producto';
+            document.getElementById('cancel-btn').style.display = 'inline-block';
+            document.getElementById('code').disabled = true;
+        }
+
+        function resetForm() {
+            document.getElementById('product-form').reset();
+            document.getElementById('edit-code').value = '';
+            document.getElementById('form-title').textContent = 'Agregar Producto';
+            document.getElementById('submit-btn').textContent = 'Agregar Producto';
+            document.getElementById('cancel-btn').style.display = 'none';
+            document.getElementById('code').disabled = false;
+            editingCode = null;
+        }
+
+        async function deleteProduct(code) {
+            if (!confirm(`¿Eliminar el producto ${code}?`)) return;
+            try {
+                await dbOperation('readwrite', (store) => {
+                    store.delete(code);
+                });
+                await loadProducts();
+            } catch (error) {
+                console.error('Error eliminando:', error);
+                alert('Error al eliminar');
+            }
+        }
+
+        async function handleExcelUpload(e) {
+            e.preventDefault();
+            const file = document.getElementById('excel-file').files[0];
+            if (!file) {
+                alert('Selecciona un archivo Excel');
+                return;
+            }
+
+            const reader = new FileReader();
+            reader.onload = async (e) => {
+                try {
+                    const data = new Uint8Array(e.target.result);
+                    const workbook = XLSX.read(data, { type: 'array' });
+                    const worksheet = workbook.Sheets[workbook.SheetNames[0]];
+                    const json = XLSX.utils.sheet_to_json(worksheet);
+                    
+                    const errors = [];
+                    let successCount = 0;
+
+                    for (const row of json) {
+                        const code = (row.Código || row.Codigo || row.code || '').toString().trim();
+                        const name = (row.Nombre || row.name || '').toString().trim();
+
+                        if (!code || !name) {
+                            errors.push('Fila con datos incompletos');
+                            continue;
+                        }
+                        if (code.length !== 5 || !/^\d+$/.test(code)) {
+                            errors.push(`Código '${code}' debe tener 5 dígitos`);
+                            continue;
+                        }
+
+                        try {
+                            await dbOperation('readwrite', (store) => {
+                                store.put({ code, name });
+                            });
+                            successCount++;
+                        } catch (err) {
+                            errors.push(`Error con código ${code}: ya existe`);
+                        }
+                    }
+
+                    const resultDiv = document.getElementById('excel-result');
+                    resultDiv.className = 'result-message success';
+                    resultDiv.textContent = `${successCount} productos cargados. ${errors.length} errores.`;
+                    if (errors.length > 0) console.warn('Errores:', errors);
+                    
+                    setTimeout(() => resultDiv.textContent = '', 5000);
+                    await loadProducts();
+
+                } catch (error) {
+                    console.error('Error procesando Excel:', error);
+                    alert('Error al procesar el archivo');
+                }
+            };
+            reader.readAsArrayBuffer(file);
+            document.getElementById('excel-file').value = '';
+        }
+
+        function selectAll(select) {
+            const checkboxes = document.querySelectorAll('.product-checkbox');
+            checkboxes.forEach(chk => {
+                chk.checked = select;
+                const event = new Event('change');
+                chk.dispatchEvent(event);
+            });
+        }
+
+        async function generatePDF() {
+            const selected = Array.from(document.querySelectorAll('.product-checkbox:checked')).map(chk => {
+                const code = chk.dataset.code;
+                return {
+                    code: code,
+                    name: products.find(p => p.code === code).name,
+                    quantity: document.getElementById(`qty-${code}`).value,
+                    unit: document.getElementById(`unit-${code}`).value
+                };
+            }).filter(p => p);
+
+            if (selected.length === 0) {
+                alert('Selecciona al menos un producto');
+                return;
+            }
+
+            // Validar que todas las cantidades sean válidas
+            for (const item of selected) {
+                if (!item.quantity || item.quantity < 1) {
+                    alert(`Cantidad inválida para el producto ${item.code}`);
+                    return;
+                }
+            }
+
+            try {
+                const { jsPDF } = window.jspdf;
+                const doc = new jsPDF();
+                
+                doc.setFontSize(16);
+                doc.text('LISTA DE PRODUCTOS SELECCIONADOS', 20, 20);
+                
+                doc.setFontSize(12);
+                let y = 40;
+                const headers = ['Código', 'Nombre', 'Cantidad', 'Und/Caja'];
+                
+                // Headers
+                doc.text(headers[0], 20, y);
+                doc.text(headers[1], 50, y);
+                doc.text(headers[2], 160, y);
+                doc.text(headers[3], 190, y);
+                
+                y += 10;
+                doc.line(20, y, 195, y);
+                y += 10;
+
+                selected.forEach(product => {
+                    if (y > 280) {
+                        doc.addPage();
+                        y = 20;
+                    }
+
+                    doc.text(product.code, 20, y);
+                    doc.text(product.name.substring(0, 35), 50, y);
+                    doc.text(product.quantity.toString(), 165, y);
+                    doc.text(product.unit, 190, y);
+                    
+                    y += 10;
+                });
+
+                doc.save('productos_seleccionados.pdf');
+            } catch (error) {
+                console.error('Error generando PDF:', error);
+                alert('Error al generar el PDF');
+            }
+        }
+    </script>
+</body>
+</html>
